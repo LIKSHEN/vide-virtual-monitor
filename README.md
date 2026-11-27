@@ -1,0 +1,78 @@
+# Vide – Virtual Desktop Extend
+
+Make Windows believe an external monitor is plugged in, so you can **Extend** your desktop (Win+P)
+and share a *whole screen* in Teams / Zoom / Meet while travelling — while your private stuff stays
+on the laptop screen.
+
+## How it works
+
+Windows only offers *Extend* when a display driver reports a second monitor. Vide manages the free,
+MIT-licensed and properly signed **[Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)**
+(an IddCx indirect display driver, hardware ID `Root\MttVDD`). No Secure Boot or test-signing changes
+are needed.
+
+| Piece | What Vide does |
+|---|---|
+| Driver | Installs it from the signed release (winget or an extracted zip), shows who signed it first |
+| Monitor | Turns the virtual monitor ON/OFF (enables/disables the device) |
+| Resolution | Offers **1920×1080** and **your laptop's own resolution** (writes `C:\VirtualDisplayDriver\vdd_settings.xml`) |
+| Projection | Extend / Duplicate / PC screen only — same as Win+P (and Win+P itself now works) |
+| Preview | Live mirror of the invisible screen; click-through sends clicks and scrolling to it |
+
+Vide runs as a normal user. Only driver steps (install / on / off / uninstall) ask for administrator
+permission via the usual UAC prompt.
+
+## Build
+
+Uses the C# compiler that ships with Windows — no Visual Studio needed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Output: `bin\Vide.exe` (single file). If Windows Security's *Controlled folder access* blocks writing
+inside Documents, the script builds to `%LOCALAPPDATA%\Vide\Vide.exe` instead and tells you so. Run `Vide.exe --tray` to start minimised to the tray
+(handy in the Startup folder).
+
+## First-time setup
+
+1. Start `Vide.exe`.
+2. Install the driver, either:
+   - **Install with winget** (runs `winget install --id=VirtualDrivers.Virtual-Display-Driver -e`).
+     That package only *downloads* the signed driver (a portable zip of the "VDD Control" app), so when
+     winget finishes, Vide installs the driver from the package's `SignedDrivers` folder itself. If it was
+     downloaded earlier, the button reads **Install driver (downloaded)**. Or:
+   - **Download page** → download the signed driver zip for your CPU (x64 or ARM64) → extract →
+     **Install from folder...**
+3. Approve the UAC prompt. Vide plugs in the virtual monitor and extends the desktop onto it.
+
+## Every meeting
+
+1. Tray icon → **Turn virtual monitor ON** (or press Win+P → Extend if it is already on).
+2. Move what you want to show: **Win+Shift+Left/Right** or drag it off the screen edge.
+3. **Preview virtual screen** to see exactly what viewers see; click in the preview to interact.
+4. In the meeting app, share **Screen 2** (the virtual display).
+5. Afterwards: **Turn virtual monitor OFF** — windows come back to the laptop screen.
+
+## Troubleshooting
+
+- **Lost windows / black screen**: press Win+P, then choose *PC screen only*. Vide never offers
+  "Second screen only" because the virtual screen cannot be seen.
+- **Code 52** in Vide's status: Windows rejected the driver signature — use the official signed release.
+- **Resolution not offered**: Turn OFF then ON so the driver reloads `vdd_settings.xml`.
+- **Before big GPU driver updates**: uninstall the virtual driver first (driver author's advice).
+- **Uninstall**: Vide → *Uninstall* removes the device. The driver package itself can be removed with
+  `pnputil /enum-drivers` → `pnputil /delete-driver oemNN.inf`.
+
+## Project layout
+
+```
+src/Program.cs        entry point, single instance, elevated helper commands
+src/MainForm.cs       main window + tray icon
+src/PreviewForm.cs    live preview with click-through
+src/VirtualDisplay.cs driver install / enable / disable / settings XML (SetupAPI + pnputil)
+src/Displays.cs       find the virtual monitor, resolution, Win+P topology (SetDisplayConfig)
+src/Native.cs         Win32 P/Invoke declarations
+src/app.manifest      asInvoker + per-monitor DPI awareness
+build.ps1             build script
+```
