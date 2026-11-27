@@ -15,7 +15,7 @@ are needed.
 |---|---|
 | Driver | Installs it from the signed release (winget or an extracted zip), shows who signed it first |
 | Monitor | Turns the virtual monitor ON/OFF (enables/disables the device) |
-| Resolution | Offers **1920×1080** and **your laptop's own resolution** (writes `C:\VirtualDisplayDriver\vdd_settings.xml`) |
+| Resolution | 720p, 1366×768, 900p, **1080p**, 1920×1200, 1440p, 2560×1600, 4K, **your laptop's own resolution**, and **Custom...** (saved in `%APPDATA%\Vide\custom-resolutions.txt`). All are written to `C:\VirtualDisplayDriver\vdd_settings.xml`; picking one the driver hasn't loaded yet offers a one-click reload |
 | Projection | Extend / Duplicate / PC screen only — same as Win+P (and Win+P itself now works) |
 | Preview | Live mirror of the invisible screen at up to 30 fps (GPU Desktop Duplication, GDI fallback); click-through sends clicks and scrolling to it |
 

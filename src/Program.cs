@@ -12,9 +12,17 @@ namespace Vide
         [STAThread]
         static int Main(string[] args)
         {
-            // Elevated helper mode: "vide.exe --elevated <resultFile> <command> [arg]"
+            // Elevated helper mode: "vide.exe --elevated <resultFile> <command> [arg] [--res=1920x1080,2560x1440]"
             if (args.Length >= 3 && args[0] == "--elevated")
-                return RunElevatedCommand(args[1], args[2], args.Length > 3 ? args[3] : null);
+            {
+                string arg = null, res = null;
+                for (int i = 3; i < args.Length; i++)
+                {
+                    if (args[i].StartsWith("--res=")) res = args[i].Substring(6);
+                    else arg = args[i];
+                }
+                return RunElevatedCommand(args[1], args[2], arg, res);
+            }
 
             bool created;
             using (var mutex = new Mutex(true, "Vide.VirtualDesktopExtend.SingleInstance", out created))
@@ -32,11 +40,12 @@ namespace Vide
             return 0;
         }
 
-        static int RunElevatedCommand(string resultFile, string command, string arg)
+        static int RunElevatedCommand(string resultFile, string command, string arg, string resList)
         {
             try
             {
-                var res = Displays.OfferedResolutions();
+                // The UI passes its list (presets + laptop + custom); fall back to computing it here.
+                var res = Resolution.ParseList(resList) ?? Displays.OfferedResolutions();
                 switch (command)
                 {
                     case "install": VirtualDisplay.Install(arg, res); break;
@@ -64,7 +73,8 @@ namespace Vide
             string resultFile = Path.Combine(Path.GetTempPath(), "vide-" + Guid.NewGuid().ToString("N") + ".txt");
             var psi = new ProcessStartInfo(Application.ExecutablePath)
             {
-                Arguments = "--elevated \"" + resultFile + "\" " + command + (arg != null ? " \"" + arg + "\"" : ""),
+                Arguments = "--elevated \"" + resultFile + "\" " + command + (arg != null ? " \"" + arg + "\"" : "") +
+                            " --res=" + Resolution.JoinList(Displays.OfferedResolutions()),
                 Verb = "runas",
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Hidden

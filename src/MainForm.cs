@@ -88,15 +88,20 @@ namespace Vide
             btnOff = Btn("Turn OFF", delegate { TurnOff(); });
             resolution.DropDownStyle = ComboBoxStyle.DropDownList;
             resolution.FormattingEnabled = true;
-            resolution.Width = 170;
+            resolution.Width = 240;
+            resolution.MaxDropDownItems = 14;
             resolution.Margin = new Padding(12, 5, 3, 3);
-            foreach (var r in Displays.OfferedResolutions()) resolution.Items.Add(r);
+            var native = Displays.NativeResolution();
             resolution.Format += delegate(object s, ListControlConvertEventArgs e)
             {
-                var r = (Resolution)e.ListItem;
-                e.Value = r.ToString() + (r.Width == 1920 && r.Height == 1080 ? "  (Full HD)" : "  (match laptop)");
+                if (e.ListItem is Resolution) e.Value = Displays.Describe((Resolution)e.ListItem, native);
             };
-            if (resolution.Items.Count > 0) resolution.SelectedIndex = 0;
+            FillResolutions(new Resolution(1920, 1080));
+            resolution.SelectionChangeCommitted += delegate
+            {
+                if (resolution.SelectedItem as string == CustomItem) AskCustomResolution();
+                else lastPicked = resolution.SelectedIndex;
+            };
             btnApplyRes = Btn("Apply", delegate { ApplyResolution(true); });
             root.Controls.Add(Group("2. Virtual monitor", btnOn, btnOff, resolution, btnApplyRes));
 
@@ -270,6 +275,7 @@ namespace Vide
             btnOn.Enabled = miOn.Enabled = installed && (!enabled || dev.State == DriverState.Problem);
             btnOff.Enabled = miOff.Enabled = installed && dev.State != DriverState.Disabled;
             resolution.Enabled = btnApplyRes.Enabled = virt != null;
+            if (virt != null) SyncResolutionSelection(virt);
             btnExtend.Enabled = miExtend.Enabled = enabled && virt == null;
             btnDuplicate.Enabled = miDuplicate.Enabled = enabled;
             btnPcOnly.Enabled = miPcOnly.Enabled = virt != null;
@@ -400,15 +406,82 @@ namespace Vide
             return condition();
         }
 
-        void ApplyResolution(bool showErrors)
+        // ------------------------------------------------------------------ resolutions
+
+        const string CustomItem = "Custom...";
+        int lastPicked = -1;            // combo index to go back to if Custom... is cancelled
+        Resolution? lastSeenResolution; // follow changes made elsewhere (e.g. Windows Settings)
+
+        void FillResolutions(Resolution select)
+        {
+            resolution.BeginUpdate();
+            resolution.Items.Clear();
+            foreach (var r in Displays.OfferedResolutions()) resolution.Items.Add(r);
+            resolution.Items.Add(CustomItem);
+            resolution.EndUpdate();
+            SelectResolution(select);
+        }
+
+        void SelectResolution(Resolution r)
+        {
+            int i = resolution.Items.IndexOf(r);
+            if (i < 0) { Displays.AddCustomResolution(r); FillResolutions(r); return; } // e.g. set in Windows Settings
+            resolution.SelectedIndex = i;
+            lastPicked = i;
+        }
+
+        /// <summary>Keeps the list showing the monitor's real resolution when it changes outside Vide.</summary>
+        void SyncResolutionSelection(string virt)
+        {
+            var cur = Displays.CurrentResolution(virt);
+            if (!cur.HasValue || Nullable.Equals(cur, lastSeenResolution)) return;
+            lastSeenResolution = cur;
+            if (!resolution.DroppedDown) SelectResolution(cur.Value);
+        }
+
+        void AskCustomResolution()
+        {
+            Resolution r;
+            if (CustomResolutionDialog.Ask(this, out r))
+            {
+                Displays.AddCustomResolution(r);
+                FillResolutions(r);
+                ApplyResolution(true);
+            }
+            else if (lastPicked >= 0) resolution.SelectedIndex = lastPicked;
+        }
+
+        void ApplyResolution(bool interactive)
         {
             string virt = Displays.FindVirtualDeviceName();
-            if (virt == null || resolution.SelectedItem == null) return;
+            if (virt == null || !(resolution.SelectedItem is Resolution)) return;
             var want = (Resolution)resolution.SelectedItem;
             var cur = Displays.CurrentResolution(virt);
-            if (cur.HasValue && cur.Value.Width == want.Width && cur.Value.Height == want.Height) return;
+            if (cur.HasValue && cur.Value.Equals(want)) return;
+
+            // The driver only offers the resolutions in vdd_settings.xml, read when it starts.
+            if (!Displays.AvailableModes(virt).Contains(want))
+            {
+                if (!interactive) return;
+                if (MessageBox.Show(this,
+                        want + " is not loaded in the virtual display driver yet.\r\n\r\n" +
+                        "Reload the virtual monitor now to add it? Windows will ask for administrator permission, " +
+                        "and windows on the virtual screen move to your laptop screen for a moment.",
+                        "Add resolution", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                if (!RunAdmin("enable", null)) return; // writes the full list and restarts the device
+                AfterDeviceStarted();
+                virt = Displays.FindVirtualDeviceName();
+                if (virt == null) return;
+                string dev = virt;
+                if (!WaitFor(delegate { return Displays.AvailableModes(dev).Contains(want); }, 5000))
+                {
+                    Error("The driver still does not offer " + want + ". It may be larger than your graphics can handle.");
+                    return;
+                }
+            }
+
             try { Displays.SetResolution(virt, want); }
-            catch (Exception ex) { if (showErrors) Error(ex.Message + "\r\nTry Turn OFF and Turn ON so the driver reloads its resolution list."); }
+            catch (Exception ex) { if (interactive) Error(ex.Message); }
             UpdateState();
         }
 

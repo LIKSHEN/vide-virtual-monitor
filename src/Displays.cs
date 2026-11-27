@@ -65,12 +65,100 @@ namespace Vide
             return new Resolution(pick.Bounds.Width, pick.Bounds.Height);
         }
 
-        /// <summary>1920x1080 plus the laptop's own resolution (if different).</summary>
+        /// <summary>Common monitor sizes offered by default (all 60 Hz).</summary>
+        static readonly Resolution[] Presets =
+        {
+            new Resolution(1280, 720),   // HD 720p - lightest for video calls
+            new Resolution(1366, 768),
+            new Resolution(1600, 900),
+            new Resolution(1920, 1080),  // Full HD - best default for sharing
+            new Resolution(1920, 1200),
+            new Resolution(2560, 1440),
+            new Resolution(2560, 1600),
+            new Resolution(3840, 2160),  // 4K
+        };
+
+        static string CustomFile
+        {
+            get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Vide\custom-resolutions.txt"); }
+        }
+
+        /// <summary>Presets + the laptop's own resolution + the user's custom ones, smallest first, no duplicates.</summary>
         public static List<Resolution> OfferedResolutions()
         {
-            var list = new List<Resolution> { new Resolution(1920, 1080) };
-            var native = NativeResolution();
-            if (native.Width > 0 && !(native.Width == 1920 && native.Height == 1080)) list.Add(native);
+            var list = new List<Resolution>(Presets);
+            list.Add(NativeResolution());
+            list.AddRange(CustomResolutions());
+            return Normalize(list);
+        }
+
+        public static List<Resolution> Normalize(IEnumerable<Resolution> items)
+        {
+            var list = new List<Resolution>();
+            foreach (var r in items)
+                if (r.Width > 0 && r.Height > 0 && !list.Contains(r)) list.Add(r);
+            list.Sort(delegate(Resolution a, Resolution b)
+            {
+                int c = ((long)a.Width * a.Height).CompareTo((long)b.Width * b.Height);
+                return c != 0 ? c : a.Width.CompareTo(b.Width);
+            });
+            return list;
+        }
+
+        public static List<Resolution> CustomResolutions()
+        {
+            var list = new List<Resolution>();
+            try
+            {
+                if (System.IO.File.Exists(CustomFile))
+                    foreach (var line in System.IO.File.ReadAllLines(CustomFile))
+                    {
+                        Resolution r;
+                        if (Resolution.TryParse(line, out r)) list.Add(r);
+                    }
+            }
+            catch { }
+            return list;
+        }
+
+        public static void AddCustomResolution(Resolution r)
+        {
+            var list = CustomResolutions();
+            if (list.Contains(r)) return;
+            list.Add(r);
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(CustomFile));
+            var lines = new List<string>();
+            foreach (var c in list) lines.Add(c.ToToken());
+            System.IO.File.WriteAllLines(CustomFile, lines.ToArray());
+        }
+
+        /// <summary>Friendly name shown next to a resolution in the list.</summary>
+        public static string Describe(Resolution r, Resolution native)
+        {
+            string name;
+            if (r.Width == 1280 && r.Height == 720) name = "HD 720p";
+            else if (r.Width == 1600 && r.Height == 900) name = "HD+";
+            else if (r.Width == 1920 && r.Height == 1080) name = "Full HD";
+            else if (r.Width == 1920 && r.Height == 1200) name = "WUXGA";
+            else if (r.Width == 2560 && r.Height == 1440) name = "QHD";
+            else if (r.Width == 2560 && r.Height == 1600) name = "WQXGA";
+            else if (r.Width == 3840 && r.Height == 2160) name = "4K UHD";
+            else name = null;
+            bool isNative = r.Width == native.Width && r.Height == native.Height;
+            if (isNative) name = name == null ? "your laptop" : name + ", your laptop";
+            return name == null ? r.ToString() : r + "  (" + name + ")";
+        }
+
+        /// <summary>Resolutions Windows can currently set on this monitor (i.e. what the driver has loaded).</summary>
+        public static List<Resolution> AvailableModes(string deviceName)
+        {
+            var list = new List<Resolution>();
+            var dm = NewMode();
+            for (int i = 0; deviceName != null && Native.EnumDisplaySettings(deviceName, i, ref dm); i++)
+            {
+                var r = new Resolution(dm.dmPelsWidth, dm.dmPelsHeight);
+                if (!list.Contains(r)) list.Add(r);
+            }
             return list;
         }
 

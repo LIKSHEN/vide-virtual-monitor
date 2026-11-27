@@ -18,12 +18,51 @@ namespace Vide
         public int ProblemCode;
     }
 
-    internal struct Resolution
+    internal struct Resolution : IEquatable<Resolution>
     {
         public int Width;
         public int Height;
         public Resolution(int w, int h) { Width = w; Height = h; }
         public override string ToString() { return Width + " x " + Height; }
+
+        public bool Equals(Resolution o) { return Width == o.Width && Height == o.Height; }
+        public override bool Equals(object o) { return o is Resolution && Equals((Resolution)o); }
+        public override int GetHashCode() { return Width * 31 + Height; }
+
+        /// <summary>Compact form used on the command line and in the custom list, e.g. "2560x1440".</summary>
+        public string ToToken() { return Width + "x" + Height; }
+
+        public static bool TryParse(string s, out Resolution r)
+        {
+            r = new Resolution();
+            if (s == null) return false;
+            var parts = s.Trim().ToLowerInvariant().Replace(" ", "").Split('x');
+            int w, h;
+            if (parts.Length != 2 || !int.TryParse(parts[0], out w) || !int.TryParse(parts[1], out h)) return false;
+            if (w < 640 || h < 480 || w > 7680 || h > 4320) return false;
+            r = new Resolution(w, h);
+            return true;
+        }
+
+        /// <summary>Parses "1920x1080,2560x1440"; returns null when nothing valid is given.</summary>
+        public static List<Resolution> ParseList(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return null;
+            var list = new List<Resolution>();
+            foreach (var part in s.Split(','))
+            {
+                Resolution r;
+                if (TryParse(part, out r) && !list.Contains(r)) list.Add(r);
+            }
+            return list.Count > 0 ? list : null;
+        }
+
+        public static string JoinList(IEnumerable<Resolution> list)
+        {
+            var parts = new List<string>();
+            foreach (var r in list) parts.Add(r.ToToken());
+            return string.Join(",", parts.ToArray());
+        }
     }
 
     /// <summary>
