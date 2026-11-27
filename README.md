@@ -17,7 +17,7 @@ are needed.
 | Monitor | Turns the virtual monitor ON/OFF (enables/disables the device) |
 | Resolution | Offers **1920×1080** and **your laptop's own resolution** (writes `C:\VirtualDisplayDriver\vdd_settings.xml`) |
 | Projection | Extend / Duplicate / PC screen only — same as Win+P (and Win+P itself now works) |
-| Preview | Live mirror of the invisible screen; click-through sends clicks and scrolling to it |
+| Preview | Live mirror of the invisible screen at up to 30 fps (GPU Desktop Duplication, GDI fallback); click-through sends clicks and scrolling to it |
 
 Vide runs as a normal user. Only driver steps (install / on / off / uninstall) ask for administrator
 permission via the usual UAC prompt.
@@ -69,7 +69,9 @@ inside Documents, the script builds to `%LOCALAPPDATA%\Vide\Vide.exe` instead an
 ```
 src/Program.cs        entry point, single instance, elevated helper commands
 src/MainForm.cs       main window + tray icon
-src/PreviewForm.cs    live preview with click-through
+src/PreviewForm.cs    live preview with click-through (capture + scaling on a background thread)
+src/DesktopDuplication.cs  GPU capture of one monitor (DXGI Desktop Duplication via raw COM)
+src/FrameBuffer.cs    native GDI bitmap the captured frame lives in
 src/VirtualDisplay.cs driver install / enable / disable / settings XML (SetupAPI + pnputil)
 src/Displays.cs       find the virtual monitor, resolution, Win+P topology (SetDisplayConfig)
 src/Native.cs         Win32 P/Invoke declarations
