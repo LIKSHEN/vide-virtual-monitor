@@ -23,6 +23,7 @@ namespace Vide
         bool exiting;
         PreviewForm preview;
         Process winget; // running "winget install" console, if any
+        EventWaitHandle exitEvent;
 
         Button btnWinget, btnFolder, btnDownload, btnUninstall, btnOn, btnOff, btnApplyRes,
                btnExtend, btnDuplicate, btnPcOnly, btnWinP, btnSettings, btnPreview;
@@ -48,6 +49,20 @@ namespace Vide
             refresh.Tick += delegate { UpdateState(); };
             refresh.Start();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            ListenForExitRequest();
+        }
+
+        /// <summary>
+        /// build.ps1 sets this named event so the running copy exits cleanly (tray icon removed)
+        /// before the exe is rebuilt. The virtual monitor is unaffected: the driver keeps it on.
+        /// </summary>
+        void ListenForExitRequest()
+        {
+            exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ExitEventName); // field: keep alive
+            ThreadPool.RegisterWaitForSingleObject(exitEvent, delegate
+            {
+                try { BeginInvoke(new Action(ExitApp)); } catch (InvalidOperationException) { }
+            }, null, Timeout.Infinite, true);
         }
 
         void OnDisplaySettingsChanged(object sender, EventArgs e)

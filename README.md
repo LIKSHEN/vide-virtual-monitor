@@ -17,7 +17,7 @@ are needed.
 | Monitor | Turns the virtual monitor ON/OFF (enables/disables the device) |
 | Resolution | 720p, 1366×768, 900p, **1080p**, 1920×1200, 1440p, 2560×1600, 4K, **your laptop's own resolution**, and **Custom...** (saved in `%APPDATA%\Vide\custom-resolutions.txt`). All are written to `C:\VirtualDisplayDriver\vdd_settings.xml`; picking one the driver hasn't loaded yet offers a one-click reload |
 | Projection | Extend / Duplicate / PC screen only — same as Win+P (and Win+P itself now works) |
-| Preview | Live mirror of the invisible screen at up to 30 fps (GPU Desktop Duplication, GDI fallback); click-through sends clicks and scrolling to it |
+| Preview | Live mirror of the invisible screen at 30 fps, or 60 fps with the preview's "60 fps" box (GPU Desktop Duplication, GDI fallback). Frames are shrunk on the GPU before reading back, and capture stops while the preview is minimized. Click-through sends clicks and scrolling to it |
 
 Vide runs as a normal user. Only driver steps (install / on / off / uninstall) ask for administrator
 permission via the usual UAC prompt.
@@ -31,7 +31,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Output: `bin\Vide.exe` (single file). If Windows Security's *Controlled folder access* blocks writing
-inside Documents, the script builds to `%LOCALAPPDATA%\Vide\Vide.exe` instead and tells you so. Run `Vide.exe --tray` to start minimised to the tray
+inside Documents, the script builds to `%LOCALAPPDATA%\Vide\Vide.exe` instead and tells you so.
+If Vide is running, the script asks it to exit, rebuilds, and starts the new build (the virtual monitor
+stays on throughout). Run `Vide.exe --tray` to start minimised to the tray
 (handy in the Startup folder).
 
 ## First-time setup

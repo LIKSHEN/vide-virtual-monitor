@@ -9,6 +9,9 @@ namespace Vide
 {
     internal static class Program
     {
+        /// <summary>Signalled by build.ps1 to make a running Vide exit cleanly before its exe is replaced.</summary>
+        public const string ExitEventName = @"Local\Vide.VirtualDesktopExtend.Exit";
+
         [STAThread]
         static int Main(string[] args)
         {

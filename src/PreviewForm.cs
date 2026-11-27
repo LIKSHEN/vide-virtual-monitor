@@ -19,11 +19,13 @@ namespace Vide
         readonly System.Windows.Forms.Timer lookupTimer = new System.Windows.Forms.Timer();
         readonly CanvasPanel canvas = new CanvasPanel();
         readonly CheckBox clickThrough = new CheckBox();
+        readonly CheckBox smooth = new CheckBox();
         readonly Label info = new Label();
 
         // Shared with the capture thread
         readonly object frameLock = new object();
-        Bitmap front;                         // latest scaled frame, painted by the UI (guarded by frameLock)
+        FrameBuffer front;                    // latest scaled frame, painted by the UI (guarded by frameLock)
+        volatile bool paused;                 // minimized/hidden: capture nothing
         volatile string sourceDevice;         // e.g. \\.\DISPLAY39, null when no virtual screen
         Rectangle source;                     // virtual monitor bounds (desktop pixels), guarded by frameLock
         Size target;                          // size to scale frames to, guarded by frameLock
@@ -64,10 +66,24 @@ namespace Vide
             clickThrough.ForeColor = Color.White;
             clickThrough.AutoSize = true;
             clickThrough.Checked = true;
+            // 30 fps by default: what meeting apps send is lower anyway, and 60 costs roughly twice the CPU.
+            smooth.Text = "60 fps";
+            smooth.ForeColor = Color.White;
+            smooth.AutoSize = true;
+            smooth.Margin = new Padding(12, 3, 0, 0);
+            smooth.Checked = LoadSmoothSetting();
+            frameIntervalMs = smooth.Checked ? 16 : 33;
+            smooth.CheckedChanged += delegate
+            {
+                frameIntervalMs = smooth.Checked ? 16 : 33;
+                SaveSmoothSetting(smooth.Checked);
+            };
+            new ToolTip().SetToolTip(smooth, "Smoother preview, about twice the CPU. Meeting apps usually send fewer frames than this.");
             info.ForeColor = Color.Silver;
             info.AutoSize = true;
             info.Margin = new Padding(16, 4, 0, 0);
             bar.Controls.Add(clickThrough);
+            bar.Controls.Add(smooth);
             bar.Controls.Add(info);
 
             canvas.Dock = DockStyle.Fill;
@@ -103,6 +119,19 @@ namespace Vide
             captureThread = new Thread(CaptureLoop) { IsBackground = true, Name = "Vide preview capture" };
             captureThread.Start();
             lookupTimer.Start();
+        }
+
+        // A minimized preview costs nothing: the capture thread idles until it is visible again.
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            paused = WindowState == FormWindowState.Minimized || !Visible;
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            paused = WindowState == FormWindowState.Minimized || !Visible;
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -141,12 +170,32 @@ namespace Vide
 
         // ------------------------------------------------------------------ capture thread
 
-        const int FrameIntervalMs = 33;
+        volatile int frameIntervalMs = 33; // 33 = 30 fps, 16 = 60 fps (the virtual monitor's refresh rate)
+
+        static string SettingFile
+        {
+            get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Vide\preview-60fps.txt"); }
+        }
+
+        static bool LoadSmoothSetting()
+        {
+            try { return System.IO.File.Exists(SettingFile) && System.IO.File.ReadAllText(SettingFile).Trim() == "1"; }
+            catch { return false; }
+        }
+
+        static void SaveSmoothSetting(bool on)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingFile));
+                System.IO.File.WriteAllText(SettingFile, on ? "1" : "0");
+            }
+            catch { }
+        }
 
         void CaptureLoop()
         {
-            FrameBuffer full = null;
-            Bitmap back = null;
+            FrameBuffer full = null, back = null;
             DesktopDuplication dda = null;
             string ddaDevice = null;
             DateTime retryGpuAt = DateTime.MinValue;
@@ -163,7 +212,13 @@ namespace Vide
                     Rectangle src;
                     Size tgt;
                     lock (frameLock) { src = source; tgt = target; }
-                    if (dev == null || src.IsEmpty || tgt.Width < 2 || tgt.Height < 2) { Thread.Sleep(200); continue; }
+                    if (paused || dev == null || src.IsEmpty || tgt.Width < 2 || tgt.Height < 2)
+                    {
+                        // Release the GPU duplication while idle so it costs nothing at all.
+                        if (paused && dda != null) { dda.Dispose(); dda = null; }
+                        Thread.Sleep(200);
+                        continue;
+                    }
 
                     // (Re)create the GPU duplication when the monitor changes; fall back to GDI if it is unavailable.
                     if (dda != null && ddaDevice != dev) { dda.Dispose(); dda = null; }
@@ -176,7 +231,8 @@ namespace Vide
                     bool changed = false;
                     if (dda != null)
                     {
-                        int hr = dda.Acquire(33, ref full);
+                        // The GPU halves the frame until it is just above the preview size; only that comes back.
+                        int hr = dda.Acquire(33, tgt, ref full);
                         if (hr == 0) changed = true;
                         else if (hr != DesktopDuplication.WaitTimeout)
                         {
@@ -208,9 +264,9 @@ namespace Vide
                     try { canvas.BeginInvoke(new Action(canvas.Invalidate)); }
                     catch (InvalidOperationException) { } // window closing
 
-                    // Cap at ~30 fps: smooth enough for a preview and half the CPU of 60.
-                    // The GPU keeps collecting changes meanwhile, so the next frame is always the latest.
-                    int wait = FrameIntervalMs - (int)paced.ElapsedMilliseconds;
+                    // Pace to 30 or 60 fps. The GPU keeps collecting changes meanwhile,
+                    // so the next frame is always the latest.
+                    int wait = frameIntervalMs - (int)paced.ElapsedMilliseconds;
                     if (wait > 0) Thread.Sleep(wait);
                     paced.Restart();
                 }
@@ -234,39 +290,35 @@ namespace Vide
         }
 
         /// <summary>Scales the full frame to the preview size (smooth HALFTONE) and draws the mouse pointer on top.</summary>
-        static void Compose(FrameBuffer full, Rectangle src, Size tgt, Native.CURSORINFO ci, ref Bitmap back)
+        static void Compose(FrameBuffer full, Rectangle src, Size tgt, Native.CURSORINFO ci, ref FrameBuffer back)
         {
-            if (back == null || back.Size != tgt)
+            back = FrameBuffer.Ensure(back, tgt.Width, tgt.Height);
+            IntPtr hDst = back.Dc;
+            if (full.Width == tgt.Width && full.Height == tgt.Height)
             {
-                if (back != null) back.Dispose();
-                back = new Bitmap(tgt.Width, tgt.Height, PixelFormat.Format32bppRgb);
+                Native.BitBlt(hDst, 0, 0, tgt.Width, tgt.Height, full.Dc, 0, 0, Native.SRCCOPY);
             }
-            using (var g = Graphics.FromImage(back))
+            else
             {
-                // Writing into a Bitmap through GetHdc works (it is copied back on ReleaseHdc); only reading does not.
-                IntPtr hDst = g.GetHdc();
-                try
-                {
-                    Native.SetStretchBltMode(hDst, Native.HALFTONE);
-                    Native.SetBrushOrgEx(hDst, 0, 0, IntPtr.Zero);
-                    Native.StretchBlt(hDst, 0, 0, tgt.Width, tgt.Height, full.Dc, 0, 0, full.Width, full.Height, Native.SRCCOPY);
+                // The source is now at most ~2x the target (the GPU did the rest), so this is cheap.
+                Native.SetStretchBltMode(hDst, Native.HALFTONE);
+                Native.SetBrushOrgEx(hDst, 0, 0, IntPtr.Zero);
+                Native.StretchBlt(hDst, 0, 0, tgt.Width, tgt.Height, full.Dc, 0, 0, full.Width, full.Height, Native.SRCCOPY);
+            }
 
-                    if ((ci.flags & Native.CURSOR_SHOWING) != 0 && src.Contains(ci.ptScreenPos.X, ci.ptScreenPos.Y))
-                    {
-                        int hx = 0, hy = 0;
-                        Native.ICONINFO ii;
-                        if (Native.GetIconInfo(ci.hCursor, out ii))
-                        {
-                            hx = ii.xHotspot; hy = ii.yHotspot;
-                            if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
-                            if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
-                        }
-                        int x = (int)((ci.ptScreenPos.X - src.X) * (double)tgt.Width / src.Width) - hx;
-                        int y = (int)((ci.ptScreenPos.Y - src.Y) * (double)tgt.Height / src.Height) - hy;
-                        Native.DrawIcon(hDst, x, y, ci.hCursor);
-                    }
+            if ((ci.flags & Native.CURSOR_SHOWING) != 0 && src.Contains(ci.ptScreenPos.X, ci.ptScreenPos.Y))
+            {
+                int hx = 0, hy = 0;
+                Native.ICONINFO ii;
+                if (Native.GetIconInfo(ci.hCursor, out ii))
+                {
+                    hx = ii.xHotspot; hy = ii.yHotspot;
+                    if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
                 }
-                finally { g.ReleaseHdc(hDst); }
+                int x = (int)((ci.ptScreenPos.X - src.X) * (double)tgt.Width / src.Width) - hx;
+                int y = (int)((ci.ptScreenPos.Y - src.Y) * (double)tgt.Height / src.Height) - hy;
+                Native.DrawIcon(hDst, x, y, ci.hCursor);
             }
         }
 
@@ -296,8 +348,16 @@ namespace Vide
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                     return;
                 }
-                if (front.Size == r.Size) e.Graphics.DrawImageUnscaled(front, r.X, r.Y);
-                else e.Graphics.DrawImage(front, r); // only while resizing, until the next frame arrives
+                // One GDI copy straight from the frame's DC: no System.Drawing.Bitmap conversion.
+                IntPtr hdc = e.Graphics.GetHdc();
+                try
+                {
+                    if (front.Width == r.Width && front.Height == r.Height)
+                        Native.BitBlt(hdc, r.X, r.Y, r.Width, r.Height, front.Dc, 0, 0, Native.SRCCOPY);
+                    else // only while resizing, until the next frame arrives
+                        Native.StretchBlt(hdc, r.X, r.Y, r.Width, r.Height, front.Dc, 0, 0, front.Width, front.Height, Native.SRCCOPY);
+                }
+                finally { e.Graphics.ReleaseHdc(hdc); }
             }
             using (var pen = new Pen(Color.FromArgb(220, 60, 60), 2)) e.Graphics.DrawRectangle(pen, r.X, r.Y, r.Width - 1, r.Height - 1);
         }

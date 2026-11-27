@@ -29,6 +29,21 @@ if (-not (Test-Writable $OutDir)) {
 }
 $exe = Join-Path $OutDir 'Vide.exe'
 
+# A running Vide locks Vide.exe. Ask it to exit cleanly (named event), or close it if it is an older
+# build without that, then start the new build afterwards. The virtual monitor stays on either way.
+$running = @(Get-Process Vide -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+if ($running.Count -gt 0) {
+    Write-Host "Closing the running Vide so it can be replaced..." -ForegroundColor Yellow
+    try {
+        $evt = [System.Threading.EventWaitHandle]::OpenExisting('Local\Vide.VirtualDesktopExtend.Exit')
+        [void]$evt.Set(); $evt.Dispose()
+    } catch { }
+    foreach ($p in $running) {
+        if (-not $p.WaitForExit(3000)) { Stop-Process -Id $p.Id -Force }
+    }
+    Start-Sleep -Milliseconds 300   # let Windows release the file
+}
+
 $sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName }
 $cscArgs = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/warn:4',
@@ -41,3 +56,8 @@ $cscArgs = @(
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
 Write-Host "Built $exe" -ForegroundColor Green
+
+if ($running.Count -gt 0) {
+    Start-Process $exe
+    Write-Host "Restarted Vide with the new build." -ForegroundColor Green
+}

@@ -90,6 +90,19 @@ namespace Vide
         /// </summary>
         public int Acquire(int timeoutMs, ref FrameBuffer target)
         {
+            return Acquire(timeoutMs, Size0, ref target);
+        }
+
+        static readonly System.Drawing.Size Size0 = System.Drawing.Size.Empty;
+
+        /// <summary>
+        /// Like Acquire, but lets the GPU shrink the frame first: the frame is halved (box filter, via
+        /// GenerateMips) as many times as possible while staying at least minSize, and only that smaller
+        /// image is read back to the CPU. A 1080p frame previewed at ~800x450 comes back as 960x540:
+        /// a quarter of the bytes to read, copy and scale. minSize empty = full size.
+        /// </summary>
+        public int Acquire(int timeoutMs, System.Drawing.Size minSize, ref FrameBuffer target)
+        {
             IntPtr info = Marshal.AllocHGlobal(64); // DXGI_OUTDUPL_FRAME_INFO (48 bytes)
             IntPtr resource = IntPtr.Zero, texture = IntPtr.Zero;
             bool acquired = false;
@@ -107,21 +120,38 @@ namespace Vide
 
                 D3D11_TEXTURE2D_DESC desc;
                 Slot<Texture2DGetDescFn>(texture, 10)(texture, out desc);
-                EnsureStaging(desc);
+                width = (int)desc.Width;
+                height = (int)desc.Height;
 
-                Slot<CopyResourceFn>(context, 47)(context, staging, texture); // ID3D11DeviceContext::CopyResource
+                int level = ChooseLevel(width, height, minSize);
+                if (level > 0 && !EnsureMipChain(desc, level)) level = 0; // GPU cannot auto-generate mips: full size
+
+                int w = Math.Max(1, width >> level), h = Math.Max(1, height >> level);
+                EnsureStaging(desc, w, h);
+
+                if (level == 0)
+                {
+                    Slot<CopyResourceFn>(context, 47)(context, staging, texture);
+                }
+                else
+                {
+                    // frame -> mip 0, GPU builds the half/quarter sizes, copy only the chosen level back.
+                    Slot<CopySubresourceRegionFn>(context, 46)(context, mipTexture, 0, 0, 0, 0, texture, 0, IntPtr.Zero);
+                    Slot<GenerateMipsFn>(context, 54)(context, mipView);
+                    Slot<CopySubresourceRegionFn>(context, 46)(context, staging, 0, 0, 0, 0, mipTexture, (uint)level, IntPtr.Zero);
+                }
 
                 D3D11_MAPPED_SUBRESOURCE map;
                 hr = Slot<MapFn>(context, 14)(context, staging, 0, 1 /*READ*/, 0, out map);
                 if (hr != 0) return hr;
                 try
                 {
-                    target = FrameBuffer.Ensure(target, width, height);
+                    target = FrameBuffer.Ensure(target, w, h);
                     int rowBytes = target.Stride;
                     if (map.RowPitch == rowBytes)
-                        CopyMemory(target.Bits, map.pData, (UIntPtr)(uint)(rowBytes * height));
+                        CopyMemory(target.Bits, map.pData, (UIntPtr)(uint)(rowBytes * h));
                     else
-                        for (int y = 0; y < height; y++)
+                        for (int y = 0; y < h; y++)
                             CopyMemory(target.Bits + y * rowBytes, map.pData + y * map.RowPitch, (UIntPtr)(uint)rowBytes);
                 }
                 finally { Slot<UnmapFn>(context, 15)(context, staging, 0); }
@@ -136,12 +166,58 @@ namespace Vide
             }
         }
 
-        void EnsureStaging(D3D11_TEXTURE2D_DESC src)
+        /// <summary>How many times the frame can be halved and still be at least minSize (max 4).</summary>
+        static int ChooseLevel(int w, int h, System.Drawing.Size minSize)
         {
-            if (staging != IntPtr.Zero && src.Width == width && src.Height == height) return;
+            if (minSize.Width <= 0 || minSize.Height <= 0) return 0;
+            int level = 0;
+            while (level < 4 && (w >> (level + 1)) >= minSize.Width && (h >> (level + 1)) >= minSize.Height) level++;
+            return level;
+        }
+
+        IntPtr mipTexture, mipView;
+        int mipWidth, mipHeight, mipLevels;
+        bool mipsUnsupported;
+
+        bool EnsureMipChain(D3D11_TEXTURE2D_DESC src, int level)
+        {
+            if (mipsUnsupported) return false;
+            if (mipTexture != IntPtr.Zero && mipWidth == (int)src.Width && mipHeight == (int)src.Height && mipLevels > level) return true;
+            Release(mipView); mipView = IntPtr.Zero;
+            Release(mipTexture); mipTexture = IntPtr.Zero;
+
+            var d = src;
+            d.MipLevels = (uint)(level + 1);
+            d.ArraySize = 1;
+            d.SampleCount = 1;
+            d.SampleQuality = 0;
+            d.Usage = 0;                   // D3D11_USAGE_DEFAULT
+            d.BindFlags = 0x8 | 0x20;      // SHADER_RESOURCE | RENDER_TARGET (required for GenerateMips)
+            d.CPUAccessFlags = 0;
+            d.MiscFlags = 0x1;             // D3D11_RESOURCE_MISC_GENERATE_MIPS
+            if (Slot<CreateTexture2DFn>(device, 5)(device, ref d, IntPtr.Zero, out mipTexture) != 0 ||
+                Slot<CreateShaderResourceViewFn>(device, 7)(device, mipTexture, IntPtr.Zero, out mipView) != 0)
+            {
+                Release(mipTexture); mipTexture = IntPtr.Zero;
+                mipsUnsupported = true;
+                return false;
+            }
+            mipWidth = (int)src.Width;
+            mipHeight = (int)src.Height;
+            mipLevels = level + 1;
+            return true;
+        }
+
+        int stagingWidth, stagingHeight;
+
+        void EnsureStaging(D3D11_TEXTURE2D_DESC src, int w, int h)
+        {
+            if (staging != IntPtr.Zero && stagingWidth == w && stagingHeight == h) return;
             Release(staging);
             staging = IntPtr.Zero;
             var d = src;
+            d.Width = (uint)w;
+            d.Height = (uint)h;
             d.MipLevels = 1;
             d.ArraySize = 1;
             d.SampleCount = 1;
@@ -151,12 +227,14 @@ namespace Vide
             d.CPUAccessFlags = 0x20000; // D3D11_CPU_ACCESS_READ
             d.MiscFlags = 0;
             Check(Slot<CreateTexture2DFn>(device, 5)(device, ref d, IntPtr.Zero, out staging), "CreateTexture2D");
-            width = (int)src.Width;
-            height = (int)src.Height;
+            stagingWidth = w;
+            stagingHeight = h;
         }
 
         public void Dispose()
         {
+            Release(mipView); mipView = IntPtr.Zero;
+            Release(mipTexture); mipTexture = IntPtr.Zero;
             Release(staging); staging = IntPtr.Zero;
             Release(duplication); duplication = IntPtr.Zero;
             Release(context); context = IntPtr.Zero;
@@ -210,6 +288,10 @@ namespace Vide
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void Texture2DGetDescFn(IntPtr self, out D3D11_TEXTURE2D_DESC desc);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateTexture2DFn(IntPtr self, ref D3D11_TEXTURE2D_DESC desc, IntPtr initialData, out IntPtr texture);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void CopyResourceFn(IntPtr self, IntPtr dst, IntPtr src);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate void CopySubresourceRegionFn(IntPtr self, IntPtr dst, uint dstSub, uint x, uint y, uint z, IntPtr src, uint srcSub, IntPtr box);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void GenerateMipsFn(IntPtr self, IntPtr view);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateShaderResourceViewFn(IntPtr self, IntPtr resource, IntPtr desc, out IntPtr view);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int MapFn(IntPtr self, IntPtr resource, uint subresource, int mapType, uint flags, out D3D11_MAPPED_SUBRESOURCE mapped);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void UnmapFn(IntPtr self, IntPtr resource, uint subresource);
 
