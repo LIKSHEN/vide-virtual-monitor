@@ -75,8 +75,17 @@ src/PreviewForm.cs    live preview with click-through (capture + scaling on a ba
 src/DesktopDuplication.cs  GPU capture of one monitor (DXGI Desktop Duplication via raw COM)
 src/FrameBuffer.cs    native GDI bitmap the captured frame lives in
 src/VirtualDisplay.cs driver install / enable / disable / settings XML (SetupAPI + pnputil)
-src/Displays.cs       find the virtual monitor, resolution, Win+P topology (SetDisplayConfig)
+src/Displays.cs       find the virtual monitor, resolutions, Win+P topology (SetDisplayConfig)
+src/CustomResolutionDialog.cs  "Custom..." width x height dialog
 src/Native.cs         Win32 P/Invoke declarations
 src/app.manifest      asInvoker + per-monitor DPI awareness
 build.ps1             build script
 ```
+
+## License
+
+[MIT](LICENSE) © 2026 LIKSHEN
+
+Vide does not include or redistribute the virtual display driver. The
+[Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) is a separate
+project under its own MIT license; you download it from its official release (directly or via winget).
